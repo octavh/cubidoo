@@ -29,8 +29,19 @@ def circular_hue_mean(hues):
 
 
 class ColorDetector:
-    def __init__(self):
+    def __init__(self, net=None):
+        """net: optional color_net.ColorClassifier; when given it reads the colors
+        (robust to shadows) and the HSV rules below are only a fallback."""
+        self.net = net
         self.reset()
+
+    def classify_face(self, frame, points, patches):
+        """9 color names for a face, row-major."""
+        if self.net is not None:
+            colors, _ = self.net.predict(frame, points)
+            if colors is not None:
+                return colors
+        return [self.classify(p) for p in patches]
 
     def reset(self):
         self.hues = dict(DEFAULT_HUES)

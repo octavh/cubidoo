@@ -48,6 +48,22 @@ def make_detector(classic):
     return detect_face
 
 
+def make_color_detector(hsv_only):
+    """Color network if trained, otherwise the HSV rules."""
+    if not hsv_only:
+        try:
+            from color_net import COLOR_MODEL_PATH, ColorClassifier
+            if COLOR_MODEL_PATH.exists():
+                print(f"Using color network ({COLOR_MODEL_PATH.name})")
+                return ColorDetector(net=ColorClassifier())
+            print(f"No color network at {COLOR_MODEL_PATH} (run train_detector.py) - using HSV colors")
+        except ImportError:
+            print("PyTorch is not installed - using HSV colors")
+    else:
+        print("Using HSV colors")
+    return ColorDetector()
+
+
 def vote(history):
     """Most common color per sticker position across recent detections."""
     return [Counter(colors[k] for colors in history).most_common(1)[0][0] for k in range(9)]
@@ -56,15 +72,16 @@ def vote(history):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--classic", action="store_true", help="use the contour-based detector instead of YOLO")
+    parser.add_argument("--hsv-colors", action="store_true", help="use the HSV rules instead of the color network")
     args = parser.parse_args()
     detect = make_detector(args.classic)
+    color_detector = make_color_detector(args.hsv_colors)
 
     cap = open_camera()
     if not cap.isOpened():
         raise SystemExit("Could not open camera. On macOS, grant camera access to your terminal/IDE "
                          "in System Settings > Privacy & Security > Camera.")
 
-    color_detector = ColorDetector()
     last_colors = [None] * 9
     history = deque(maxlen=HISTORY_FRAMES)
     frames_since_face = FORGET_FRAMES
@@ -109,7 +126,9 @@ def main():
             history.clear()
             print("calibration reset")
         elif key in CALIBRATION_KEYS:
-            if face is None:
+            if color_detector.net is not None:
+                print("Calibration only affects the HSV colors (run with --hsv-colors).")
+            elif face is None:
                 print("No face detected - show the cube to calibrate.")
             else:
                 color_detector.calibrate(CALIBRATION_KEYS[key], face.patches[4])

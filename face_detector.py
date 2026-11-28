@@ -11,6 +11,7 @@ GRID_TOLERANCE = 0.35      # max lattice position error, as fraction of spacing
 MIN_MATCHED = 8            # stickers (of 9) that must be found to accept a face
 MIN_VALID_PATCHES = 8      # patches (of 9) that must look like real stickers (glare/shadow tolerance)
 PATCH_FRACTION = 0.35      # sampled patch side as fraction of sticker spacing
+FACE_CROP = 48             # side of the rectified face image used by the color network
 
 GRID_OFFSETS = [(i, j) for j in (-1, 0, 1) for i in (-1, 0, 1)]  # row-major
 
@@ -113,6 +114,24 @@ def sample_patch(hsv, point, spacing):
     return hsv[max(0, y - half):min(h, y + half), max(0, x - half):min(w, x + half)]
 
 
+def rectify_face(frame, points, size=FACE_CROP):
+    """Warp a face to a size x size image as if seen straight on: exactly the face
+    (3x3 sticker cells, row-major like `points`), whatever its tilt or perspective."""
+    points = np.asarray(points, np.float32)
+    grid = np.array([(i, j) for i, j in GRID_OFFSETS], np.float32)
+    H, _ = cv2.findHomography(grid, points)
+    if H is None:
+        return None
+    spacing = np.linalg.norm(points[4] - points[3])
+    k = int(np.clip(round(3 * spacing / size), 1, 4))  # warp bigger, then shrink smoothly
+    big = size * k
+    scale = 3.0 / big
+    to_grid = np.array([[scale, 0, -1.5 + scale / 2], [0, scale, -1.5 + scale / 2], [0, 0, 1]])
+    crop = cv2.warpPerspective(frame, H @ to_grid, (big, big),
+                               flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT)
+    return cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA) if k > 1 else crop
+
+
 def detect_face(frame, color_detector):
     """Returns (Face or None, square candidates) for a BGR frame."""
     candidates = find_square_candidates(frame)
@@ -124,5 +143,5 @@ def detect_face(frame, color_detector):
     patches = [sample_patch(hsv, p, spacing) for p in points]
     if sum(color_detector.is_sticker(p) for p in patches) < MIN_VALID_PATCHES:
         return None, candidates
-    colors = [color_detector.classify(p) for p in patches]
+    colors = color_detector.classify_face(frame, points, patches)
     return Face(points, colors, patches, spacing), candidates

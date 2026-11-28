@@ -15,19 +15,24 @@ MIN_CONFIDENCE = 0.5   # face detections below this are ignored
 IMG_SIZE = 480          # must match --imgsz used in train_detector.py
 
 
-def canonical_order(points):
-    """Reorder 9 sticker centers (any row-major order of the face) so that row 0 is the
-    top row and column 0 the left column in the image, same as the classic detector:
-    of the 4 possible rotations, pick the one whose 'right' direction is closest to
-    the image x axis."""
+def canonical_indices(points):
+    """Index order that puts 9 sticker centers (any row-major order of the face) so that
+    row 0 is the top row and column 0 the left column in the image, same as the classic
+    detector: of the 4 possible rotations, pick the one whose 'right' direction is
+    closest to the image x axis."""
     grid = np.asarray(points, np.float32).reshape(3, 3, 2)
 
-    def tilt(g):
+    def tilt(k):
+        g = np.rot90(grid, k)
         right = g[1, 2] - g[1, 0]
         return abs(np.arctan2(right[1], right[0]))
 
-    best = min((np.rot90(grid, k) for k in range(4)), key=tilt)
-    return best.reshape(9, 2)
+    best = min(range(4), key=tilt)
+    return np.rot90(np.arange(9).reshape(3, 3), best).ravel()
+
+
+def canonical_order(points):
+    return np.asarray(points, np.float32)[canonical_indices(points)]
 
 
 def box_contour(box):
@@ -62,7 +67,8 @@ class YoloFaceDetector:
 
         hsv = cv2.cvtColor(cv2.GaussianBlur(frame, (5, 5), 0), cv2.COLOR_BGR2HSV)
         patches = [sample_patch(hsv, p, spacing) for p in points]
-        if sum(color_detector.is_sticker(p) for p in patches) < MIN_VALID_PATCHES:
+        # The HSV sticker check rejects shaded stickers, so only use it without the color network.
+        if color_detector.net is None and sum(color_detector.is_sticker(p) for p in patches) < MIN_VALID_PATCHES:
             return None, candidates
-        colors = [color_detector.classify(p) for p in patches]
+        colors = color_detector.classify_face(frame, points, patches)
         return Face(points, colors, patches, spacing), candidates

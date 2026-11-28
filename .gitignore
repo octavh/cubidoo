@@ -4,3 +4,5 @@ datasets/
 runs/
 backgrounds/
 *.pt
+!models/cube_pose.pt
+!models/color_net.pt
