@@ -12,7 +12,6 @@ The buttons change the time selected in the list, or the last one if none is sel
 Times are kept in timer_solves.json.
 """
 import json
-import multiprocessing
 import os
 import time
 import tkinter as tk
@@ -20,8 +19,8 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox
 
-import scrambler
 from display import DISPLAY_BGR
+from scrambler import ScrambleSource
 from solver import FACE_NORMALS
 from virtual_cube import Cube, parse_scramble
 
@@ -118,34 +117,7 @@ def save_solves(path, solves):
     os.replace(part, path)
 
 
-# ---------------------------------------------------------------- scrambles and drawing
-
-class ScrambleSource:
-    """Makes scrambles ahead of time in another process, so the timer never stutters."""
-
-    def __init__(self):
-        self.connection = None
-
-    def _start(self):
-        self.connection, other_end = multiprocessing.Pipe()
-        multiprocessing.Process(target=scrambler.serve, args=(other_end,), daemon=True).start()
-        other_end.close()
-        self.connection.send(None)  # ask for the first one
-
-    def get(self):
-        """The next scramble, or None if it isn't ready yet."""
-        try:
-            if self.connection is None:
-                self._start()
-            if not self.connection.poll():
-                return None
-            scramble = self.connection.recv()
-            self.connection.send(None)
-            return scramble
-        except (EOFError, OSError):
-            self.connection = None  # the process is gone: start a new one next time
-            return None
-
+# ---------------------------------------------------------------- drawing
 
 def net_stickers(scramble):
     """(x, y, color name) of the 54 stickers of the unfolded scrambled cube, in pixels."""

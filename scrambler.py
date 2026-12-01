@@ -9,6 +9,7 @@ than 2 moves to solve). The scramble is then a solution of that state played bac
 Apply it with white on top and green in front.
 """
 import argparse
+import multiprocessing
 import random
 
 import solver
@@ -62,6 +63,33 @@ def serve(connection):
             connection.send(wca_scramble())
     except (EOFError, OSError, KeyboardInterrupt):
         pass
+
+
+class ScrambleSource:
+    """Makes scrambles ahead of time in another process, so a program's window never stutters."""
+
+    def __init__(self):
+        self.connection = None
+
+    def _start(self):
+        self.connection, other_end = multiprocessing.Pipe()
+        multiprocessing.Process(target=serve, args=(other_end,), daemon=True).start()
+        other_end.close()
+        self.connection.send(None)  # ask for the first one
+
+    def get(self):
+        """The next scramble, or None if it isn't ready yet."""
+        try:
+            if self.connection is None:
+                self._start()
+            if not self.connection.poll():
+                return None
+            scramble = self.connection.recv()
+            self.connection.send(None)
+            return scramble
+        except (EOFError, OSError):
+            self.connection = None  # the process is gone: start a new one next time
+            return None
 
 
 def main():
