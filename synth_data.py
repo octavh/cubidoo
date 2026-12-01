@@ -24,7 +24,7 @@ import numpy as np
 
 from color_detector import COLOR_NAMES
 from face_detector import FACE_CROP, rectify_face
-from virtual_cube import FACE_UP, Cube, random_scramble
+from virtual_cube import FACE_UP, Cube
 from yolo_detector import canonical_indices
 
 ROOT = Path(__file__).parent
@@ -204,6 +204,17 @@ def degrade(img):
 
 # ---------------------------------------------------------------- one sample
 
+def random_turns(length):
+    """Quick mixing for training images. Not a fair scramble (see scrambler.py), but that takes
+    far too long for thousands of images, and here partly solved cubes are useful too."""
+    moves, last = [], None
+    for _ in range(length):
+        face = random.choice([f for f in "UDLRFB" if f != last])
+        moves.append(face + random.choice(["", "'"]))
+        last = face
+    return moves
+
+
 def render_sample(bg_files):
     """Returns (image, labels); labels are (box xyxy, 9x2 keypoints, 9 visibilities, 9 color names)."""
     w = 640
@@ -213,7 +224,7 @@ def render_sample(bg_files):
         return degrade(img), []
 
     cube = Cube()
-    for move in random_scramble(random.randint(0, 30)):
+    for move in random_turns(random.randint(0, 30)):
         cube.apply(move)
 
     R = sample_pose()

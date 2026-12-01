@@ -6,3 +6,7 @@ backgrounds/
 *.pt
 !models/cube_pose.pt
 !models/color_net.pt
+solver_tables.npz
+solver_tables.*.part
+timer_solves*.json
+timer_solves.json.part

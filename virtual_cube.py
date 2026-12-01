@@ -3,13 +3,16 @@
 Controls (click the window first so it has keyboard focus):
   u d l r f b     turn that face clockwise (as seen when looking at that face)
   m e s           turn a middle slice (M follows L, E follows D, S follows F)
+  x y z           rotate the whole cube (x follows R, y follows U, z follows F)
   Shift + letter  turn counter-clockwise (or press ' first, then the letter)
                   Caps Lock has no effect on turn direction
   mouse drag      rotate the whole cube freely (left/right, up/down)
+                  if another face is on top or in front afterwards, your next move
+                  is listed with the x, y, z rotation that leads there
 
 Turns are relative to how you are holding the cube, like on a real one: "u" turns
 whichever face is currently on top of the screen, "f" the one facing you, etc.
-  space           random scramble
+  space           new WCA scramble (starts again from a solved cube)
   Enter           type your own scramble (e.g. R U R' U2 F), Enter again to apply, Esc to cancel
   Ctrl+V or p     apply the scramble you copied (while typing, Ctrl+V pastes into the box)
   backspace       undo last turn
@@ -22,7 +25,7 @@ Scrambles use standard notation with white on top and green in front.
 import ctypes
 import itertools
 import math
-import random
+import multiprocessing
 import re
 import sys
 import time
@@ -31,6 +34,7 @@ from collections import deque
 import cv2
 import numpy as np
 
+import scrambler
 from display import DISPLAY_BGR
 
 # Outward face normal -> sticker color (standard scheme: white top, green front).
@@ -45,6 +49,7 @@ MOVES = {
     "U": (1, 1, -1), "D": (1, -1, 1), "E": (1, 0, 1),
     "R": (0, 1, -1), "L": (0, -1, 1), "M": (0, 0, 1),
     "F": (2, 1, -1), "B": (2, -1, 1), "S": (2, 0, -1),
+    "x": (0, None, -1), "y": (1, None, -1), "z": (2, None, -1),  # layer None: the whole cube
 }
 # For reading a face as a 3x3 grid: normal -> "up" direction when looking at that face.
 FACE_UP = {
@@ -55,7 +60,6 @@ FACE_UP = {
 TURN_TIME = 0.14          # seconds per animated quarter turn
 SCRAMBLE_TURN_TIME = 0.06
 MIN_TURN_TIME = 0.04      # fastest a turn plays when several are waiting in line
-SCRAMBLE_LENGTH = 25
 WINDOW = "Virtual Cube"
 SIZE = 720
 CAM_DIST = 9.0
@@ -85,6 +89,27 @@ def inverse(move):
     return move[:-1] if move.endswith("'") else move + "'"
 
 
+def move_labels(history):
+    """Names of the moves in history, as you would write them down: two equal turns in a
+    row become one (U U -> U2), and where the cube was dragged around between two moves,
+    the rotation is added (F, drag, F -> F y F)."""
+    labels, holding = [], START_HOLD
+    for label, _, hold in history:
+        rotation = ROTATION_NAMES[matrix_key(np.array(hold) @ np.array(holding).T)] if hold != holding else ()
+        holding = hold
+        for name in (*rotation, label):
+            if labels and labels[-1] == name and not name.endswith("2"):
+                labels[-1] = name[0] + "2"
+            else:
+                labels.append(name)
+    return labels
+
+
+def count_moves(labels):
+    """Rotations of the whole cube don't count as moves."""
+    return sum(label[0] not in "xyz" for label in labels)
+
+
 def snap(v, exclude=()):
     """Nearest world axis direction to vector v, e.g. (0, -1, 0)."""
     axis = max((a for a in range(3) if a not in exclude), key=lambda a: abs(v[a]))
@@ -93,16 +118,43 @@ def snap(v, exclude=()):
     return n
 
 
-def view_turn(letter, prime, view):
-    """Turn for a move letter relative to the current view -> world (axis, layer, quarters)."""
+def held(view):
+    """How the cube is being held: world directions to the right, up and toward the viewer."""
     up = snap(view.T @ (0, 1, 0))  # world direction currently pointing up on screen
     front = snap(view.T @ (0, 0, 1), exclude=[int(np.argmax(np.abs(up)))])
-    right = np.cross(up, front)
-    face = {"M": "L", "E": "D", "S": "F"}.get(letter, letter)
+    return np.array([np.cross(up, front), up, front])
+
+
+def matrix_key(m):
+    return tuple(tuple(int(x) for x in row) for row in m)
+
+
+def _rotation_names():
+    """Shortest way to write each of the 24 rotations of the whole cube with x, y and z."""
+    single = {}
+    for axis, name in enumerate("xyz"):
+        for suffix, quarters in (("", -1), ("'", 1), ("2", 2)):
+            single[name + suffix] = np.rint(axis_rotation(axis, quarters * math.pi / 2)).astype(int)
+    names = {matrix_key(np.eye(3)): ()}
+    for name, m in single.items():
+        names[matrix_key(m)] = (name,)
+    for (first, a), (second, b) in itertools.product(single.items(), repeat=2):
+        names.setdefault(matrix_key(b @ a), (first, second))
+    return names
+
+
+START_HOLD = matrix_key(np.eye(3))  # white on top, green in front
+ROTATION_NAMES = _rotation_names()
+
+
+def view_turn(letter, prime, view):
+    """Turn for a move letter relative to the current view -> world (axis, layer, quarters)."""
+    right, up, front = held(view)
+    face = {"M": "L", "E": "D", "S": "F", "x": "R", "y": "U", "z": "F"}.get(letter, letter)
     n = {"U": up, "D": -up, "F": front, "B": -front, "R": right, "L": -right}[face]
     axis = int(np.argmax(np.abs(n)))
     sign = int(n[axis])
-    layer = 0 if letter in "MES" else sign
+    layer = None if letter in "xyz" else 0 if letter in "MES" else sign
     quarters = -sign  # clockwise seen from outside = -90 degrees about the outward normal
     return axis, layer, -quarters if prime else quarters
 
@@ -133,7 +185,7 @@ class Cube:
     def apply_turn(self, axis, layer, quarters):
         rot = np.rint(axis_rotation(axis, quarters * math.pi / 2)).astype(int)
         for c in self.cubies:
-            if c.pos[axis] == layer:
+            if layer is None or c.pos[axis] == layer:
                 c.pos = rot @ c.pos
                 c.stickers = {tuple(int(x) for x in rot @ n): col for n, col in c.stickers.items()}
 
@@ -159,27 +211,23 @@ class Cube:
                 for r in range(3) for col in range(3)]
 
 
+def move_letter(ch):
+    """Letters are written U, R, M... for turns and x, y, z for rotations."""
+    return ch.lower() if ch.lower() in "xyz" else ch.upper()
+
+
 def parse_scramble(text):
     """ "R U2 F' M" -> ["R", "U", "U", "F'", "M"]. Raises ValueError on anything unknown."""
     text = text.replace("’", "'").replace("′", "'").replace("`", "'")  # pasted primes
     moves = []
     for token in re.findall(r"[A-Za-z](?:2'|'2|2|')?|\S", text):
-        face = token[0].upper()
+        face = move_letter(token[0])
         if face not in MOVES:
-            raise ValueError(f"unknown move '{token}' (use U D L R F B M E S with ' or 2)")
+            raise ValueError(f"unknown move '{token}' (use U D L R F B M E S x y z with ' or 2)")
         if "2" in token:
             moves += [face, face]
         else:
             moves.append(face + ("'" if "'" in token else ""))
-    return moves
-
-
-def random_scramble(length=SCRAMBLE_LENGTH):
-    moves, last = [], None
-    for _ in range(length):
-        face = random.choice([f for f in "UDLRFB" if f != last])
-        moves.append(face + random.choice(["", "'"]))
-        last = face
     return moves
 
 
@@ -196,7 +244,7 @@ BACKGROUND = np.full((SIZE, SIZE, 3), BG_BGR, np.uint8)
 
 
 def render(cube, view, turning=None):
-    """turning: (axis, layer, angle) of a layer mid-animation, or None.
+    """turning: (axis, layer, angle) of a layer (or the whole cube) mid-animation, or None.
 
     All geometry is computed with a few vectorized numpy calls; only the polygon
     filling loops in Python."""
@@ -209,7 +257,8 @@ def render(cube, view, turning=None):
     # so draw the slabs farthest from the camera first; same idea for cubies inside a slab.
     pos, dirs, moving, colors = [], [], [], []
     for k in sorted((-1, 0, 1), key=lambda k: -abs(k - cam_world[axis])):
-        rot = turn_rot if k == layer else np.eye(3)
+        slab_moves = turning is not None and layer in (None, k)
+        rot = turn_rot if slab_moves else np.eye(3)
         cam_slab = rot.T @ cam_world
         others = [a for a in range(3) if a != axis]
         group = [c for c in cube.cubies if c.pos[axis] == k]
@@ -221,7 +270,7 @@ def render(cube, view, turning=None):
                     continue
                 pos.append(c.pos)
                 dirs.append(d)
-                moving.append(k == layer)
+                moving.append(slab_moves)
                 n = [0, 0, 0]
                 n[a] = s
                 colors.append(c.stickers.get(tuple(n)))
@@ -316,18 +365,26 @@ def main(scramble=""):
     cube = Cube()
     # World -> view rotation. Starts showing the top, front and right faces.
     view = axis_rotation(0, math.radians(25)) @ axis_rotation(1, math.radians(-35))
-    queue, history = deque(), []  # queue: (label, turn, duration, record); history: (label, turn)
-    anim = None  # (label, turn, start time, duration, record in history)
+    # queue: (label, turn, duration, hold); history: (label, turn, hold). hold is how the cube was
+    # held when the move was made, or None for turns that don't belong in the history.
+    queue, history = deque(), []
+    anim = None  # (label, turn, start time, duration, hold)
     idle_since = time.perf_counter()  # when the last turn ended (or now, if idle)
     prime_next = False
     drag = {"last": None}
     typing = None          # scramble text being typed, or None when not typing
     message = None         # (error text, show until time)
     scramble_label = ""    # the scramble the cube was started from, shown on screen
+    want_scramble = False  # space was pressed, waiting for the next scramble to be ready
+    # Scrambles are made ahead of time in another process, so the window never freezes.
+    scrambles, other_end = multiprocessing.Pipe()
+    multiprocessing.Process(target=scrambler.serve, args=(other_end,), daemon=True).start()
+    other_end.close()
+    scrambles.send(None)  # ask for the first one
 
     def start_from(text):
         """Reset, then apply a scramble instantly. Raises ValueError if it can't be read."""
-        nonlocal anim, scramble_label
+        nonlocal anim, scramble_label, want_scramble
         moves = parse_scramble(text)  # parse first, so a typo leaves the cube untouched
         cube.reset()
         for m in moves:
@@ -335,6 +392,7 @@ def main(scramble=""):
         queue.clear()
         history.clear()
         anim = None
+        want_scramble = False
         scramble_label = " ".join(text.split())
 
     if scramble.strip():
@@ -363,11 +421,11 @@ def main(scramble=""):
         # timed from when the previous one ended, so queued turns flow without pauses.
         while anim or queue:
             if anim is None:
-                label, turn, duration, record = queue.popleft()
+                label, turn, duration, hold = queue.popleft()
                 # Turns waiting in line play faster, so the cube keeps up with fast typing.
                 duration = max(MIN_TURN_TIME, duration / (1 + len(queue)))
-                anim = (label, turn, max(now - duration, idle_since), duration, record)
-            label, turn, start, duration, record = anim
+                anim = (label, turn, max(now - duration, idle_since), duration, hold)
+            label, turn, start, duration, hold = anim
             t = (now - start) / duration
             if t < 1:
                 axis, layer, quarters = turn
@@ -375,12 +433,26 @@ def main(scramble=""):
                 turning = (axis, layer, quarters * math.pi / 2 * eased)
                 break
             cube.apply_turn(*turn)
-            if record:
-                history.append((label, turn))
+            if hold is not None:
+                history.append((label, turn, hold))
             anim = None
             idle_since = start + duration  # next queued turn starts exactly when this ended
         if anim is None and not queue:
             idle_since = now
+
+        if want_scramble and anim is None and not queue and typing is None:
+            try:
+                text = scrambles.recv() if scrambles.poll() else None
+                if text:
+                    scrambles.send(None)  # start on the next one
+            except (EOFError, OSError):
+                text = None
+                want_scramble = False
+                message = ("The scrambler stopped working - restart the program", now + 4)
+            if text:
+                start_from("")  # WCA scrambles start from a solved cube
+                scramble_label = text
+                queue.extend((m, parse_move(m), SCRAMBLE_TURN_TIME, None) for m in parse_scramble(text))
 
         img = render(cube, view, turning)
 
@@ -393,26 +465,28 @@ def main(scramble=""):
             put_text(img, f"Scramble: {shown}{cursor}", (12, SIZE - 84), scale=0.6)
             put_text(img, "Enter: apply   Ctrl+V: paste   Esc: cancel   (white top, green front)",
                      (12, SIZE - 66), (200, 200, 200), 0.45)
+        elif want_scramble:
+            put_text(img, "Preparing a scramble...", (12, SIZE - 70), (120, 220, 255), 0.55)
         elif message and now < message[1]:
             put_text(img, message[0], (12, SIZE - 70), (100, 100, 255), 0.55)
 
         busy = anim is not None or bool(queue)
+        made = move_labels(history)
         if cube.is_solved() and not busy:
             put_text(img, "SOLVED", (12, 30), (120, 255, 120), 0.8)
         else:
-            put_text(img, f"moves: {len(history)}", (12, 30), scale=0.7)
-        put_text(img, " ".join(label for label, _ in history[-14:]), (12, 58), (190, 190, 190))
-        top = snap(view.T @ (0, 1, 0))
-        front = snap(view.T @ (0, 0, 1), exclude=[int(np.argmax(np.abs(top)))])
+            put_text(img, f"moves: {count_moves(made)}", (12, 30), scale=0.7)
+        put_text(img, " ".join(made[-14:]), (12, 58), (190, 190, 190))
+        _, top, front = held(view)
         put_text(img, f"top: {cube.center_color(top)}   front: {cube.center_color(front)}",
                  (SIZE - 260, 30), (190, 190, 190))
         if scramble_label:
             put_text(img, f"scramble: {scramble_label}", (12, 84), (170, 170, 170), 0.45)
         if prime_next:
             put_text(img, "next turn: counter-clockwise", (12, 110), (120, 200, 255))
-        put_text(img, "udlrfb mes: turn  Shift: reverse  drag: rotate cube  Ctrl+V / p: paste scramble",
+        put_text(img, "udlrfb mes: turn  xyz / drag: rotate cube  Shift: reverse  Ctrl+V / p: paste scramble",
                  (12, SIZE - 36), scale=0.45)
-        put_text(img, "space: random scramble  Enter: type scramble  backspace: undo  0: reset  q: quit",
+        put_text(img, "space: WCA scramble  Enter: type scramble  backspace: undo  0: reset  q: quit",
                  (12, SIZE - 14), scale=0.45)
         cv2.imshow(WINDOW, img)
 
@@ -456,26 +530,28 @@ def main(scramble=""):
                     start_from(pasted)
                 except ValueError as e:
                     message = (f"Pasted text isn't a scramble: {e}", now + 4)
-        elif ch.upper() in MOVES:
+        elif move_letter(ch) in MOVES:
             # Shift makes the letter uppercase, but Caps Lock flips the case too,
             # so undo the Caps Lock flip: only Shift decides the direction.
             shifted = ch.isupper() != caps_lock_on()
             prime = shifted != prime_next
-            label = ch.upper() + ("'" if prime else "")
-            queue.append((label, view_turn(ch.upper(), prime, view), TURN_TIME, True))
+            letter = move_letter(ch)
+            label = letter + ("'" if prime else "")
+            queue.append((label, view_turn(letter, prime, view), TURN_TIME, matrix_key(held(view))))
             prime_next = False
         elif ch == "'":
             prime_next = not prime_next
         elif ch == " " and not busy:
-            queue.extend((m, parse_move(m), SCRAMBLE_TURN_TIME, True) for m in random_scramble())
+            want_scramble = True
         elif key == 8 and history and not busy:  # backspace
-            label, (axis, layer, quarters) = history.pop()
-            queue.append((inverse(label), (axis, layer, -quarters), TURN_TIME, False))
+            label, (axis, layer, quarters), _ = history.pop()
+            queue.append((inverse(label), (axis, layer, -quarters), TURN_TIME, None))
         elif ch == "0":
             cube.reset()
             queue.clear()
             history.clear()
             anim = None
+            want_scramble = False
             scramble_label = ""
 
     cv2.destroyAllWindows()
