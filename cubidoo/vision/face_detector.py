@@ -12,6 +12,9 @@ MIN_MATCHED = 8            # stickers (of 9) that must be found to accept a face
 MIN_VALID_PATCHES = 8      # patches (of 9) that must look like real stickers (glare/shadow tolerance)
 PATCH_FRACTION = 0.35      # sampled patch side as fraction of sticker spacing
 FACE_CROP = 48             # side of the rectified face image used by the color network
+MAX_FACES = 3              # a cube shows at most 3 faces at once
+MIN_FORESHORTENING = 0.35  # faces seen more edge-on than this (short/long side) are too skewed to read
+EDGE_MARGIN = 0.2          # sticker centers must be this many spacings inside the image to be read
 
 GRID_OFFSETS = [(i, j) for j in (-1, 0, 1) for i in (-1, 0, 1)]  # row-major
 
@@ -132,16 +135,49 @@ def rectify_face(frame, points, size=FACE_CROP):
     return cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA) if k > 1 else crop
 
 
-def detect_face(frame, color_detector):
-    """Returns (Face or None, square candidates) for a BGR frame."""
-    candidates = find_square_candidates(frame)
-    grid = fit_grid(candidates)
-    if grid is None:
-        return None, candidates
-    points, spacing = grid
-    hsv = cv2.cvtColor(cv2.GaussianBlur(frame, (5, 5), 0), cv2.COLOR_BGR2HSV)
+def grid_spacing(points):
+    """Mean distance between neighboring sticker centers of a row-major 3x3 grid."""
+    grid = np.asarray(points).reshape(3, 3, 2)
+    return float(np.mean(np.concatenate([
+        np.linalg.norm(np.diff(grid, axis=0), axis=2).ravel(),
+        np.linalg.norm(np.diff(grid, axis=1), axis=2).ravel(),
+    ])))
+
+
+def is_readable(points, spacing, frame_shape):
+    """Whether a face's colors can be read: fully inside the image and not seen too edge-on."""
+    h, w = frame_shape[:2]
+    margin = EDGE_MARGIN * spacing
+    inside = (points[:, 0] >= margin).all() and (points[:, 0] < w - margin).all() and \
+        (points[:, 1] >= margin).all() and (points[:, 1] < h - margin).all()
+    grid = points.reshape(3, 3, 2)
+    across = np.linalg.norm(grid[1, 2] - grid[1, 0])
+    down = np.linalg.norm(grid[2, 1] - grid[0, 1])
+    return inside and min(across, down) / max(across, down, 1e-6) >= MIN_FORESHORTENING
+
+
+def read_face(frame, hsv, points, spacing, color_detector, check_stickers=True):
+    """Face with colors, or None if the stickers don't look like stickers."""
     patches = [sample_patch(hsv, p, spacing) for p in points]
-    if sum(color_detector.is_sticker(p) for p in patches) < MIN_VALID_PATCHES:
-        return None, candidates
-    colors = color_detector.classify_face(frame, points, patches)
-    return Face(points, colors, patches, spacing), candidates
+    if check_stickers and sum(color_detector.is_sticker(p) for p in patches) < MIN_VALID_PATCHES:
+        return None
+    return Face(points, color_detector.classify_face(frame, points, patches), patches, spacing)
+
+
+def detect_faces(frame, color_detector):
+    """Returns (list of Faces, biggest first, square candidates) for a BGR frame.
+    Finds up to MAX_FACES grids: after each one, its stickers are removed and the search repeats."""
+    candidates = find_square_candidates(frame)
+    hsv = cv2.cvtColor(cv2.GaussianBlur(frame, (5, 5), 0), cv2.COLOR_BGR2HSV)
+    faces, remaining = [], list(candidates)
+    while len(faces) < MAX_FACES:
+        grid = fit_grid(remaining)
+        if grid is None:
+            break
+        points, spacing = grid
+        remaining = [c for c in remaining if np.linalg.norm(points - c[0], axis=1).min() > 0.5 * spacing]
+        face = read_face(frame, hsv, points, spacing, color_detector)
+        if face is not None:
+            faces.append(face)
+    faces.sort(key=lambda f: -f.spacing)
+    return faces, candidates

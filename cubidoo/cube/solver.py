@@ -1,11 +1,11 @@
 """Rubik's cube solver: finds a short solution for any valid 3x3 cube.
 
-  python solver.py "R U R' U2 F"     solve this scramble (white on top, green in front)
-  python solver.py                   solve a random scramble
-  python solver.py --time 10 "..."   search longer for a shorter solution
+  python -m cubidoo.cube.solver "R U R' U2 F"     solve this scramble (white on top, green in front)
+  python -m cubidoo.cube.solver                   solve a random scramble
+  python -m cubidoo.cube.solver --time 10 "..."   search longer for a shorter solution
 
 From other code:
-  solve_cube(cube)      a virtual_cube.Cube
+  solve_cube(cube)      a cubidoo.cube.model.Cube
   solve_faces(faces)    {"U": [9 color names], "R": ..., "F": ..., "D": ..., "L": ..., "B": ...},
                         each face row-major as seen looking straight at it
                         (U with B at its top edge, D with F at its top edge, the others with U)
@@ -28,7 +28,9 @@ from pathlib import Path
 
 import numpy as np
 
-TABLES_PATH = Path(__file__).parent / "solver_tables.npz"  # made on the first run; safe to delete
+from cubidoo.paths import SOLVER_TABLES_PATH
+
+TABLES_PATH = SOLVER_TABLES_PATH  # made on the first run; safe to delete
 
 FACES = "URFDLB"
 MOVE_NAMES = [face + suffix for face in FACES for suffix in ("", "2", "'")]
@@ -446,14 +448,14 @@ FACE_NORMALS = {"U": (0, 1, 0), "R": (1, 0, 0), "F": (0, 0, 1),
 
 
 def solve_cube(cube, time_limit=TIME_LIMIT):
-    """Solution for a virtual_cube.Cube (it is not changed)."""
+    """Solution for a cubidoo.cube.model.Cube (it is not changed)."""
     return solve_faces({f: cube.face(n) for f, n in FACE_NORMALS.items()}, time_limit)
 
 
 def main():
-    # Only needed here, so the solver itself works without OpenCV.
-    from scrambler import wca_scramble
-    from virtual_cube import Cube, parse_scramble
+    # Imported here: scrambler.py imports this module, so a top-level import would be circular.
+    from cubidoo.cube.model import Cube, parse_scramble
+    from cubidoo.cube.scrambler import wca_scramble
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scramble", nargs="*", help="scramble to solve (default: a random one)")
@@ -477,5 +479,5 @@ def main():
 
 
 if __name__ == "__main__":
-    import solver  # the same module scrambler.py uses, so the tables are built only once
+    from cubidoo.cube import solver  # the same module scrambler.py uses, so the tables are built only once
     solver.main()

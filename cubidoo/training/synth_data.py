@@ -5,10 +5,10 @@ cast shadows, colors, background, blur, glare and finger-like occluders. Labels 
 exact and free: for every face turned toward the camera, its bounding box, its 9
 sticker centers (YOLO pose format, class 0 = face) and its 9 sticker colors.
 
-    python synth_data.py --train 6000 --val 600
-    python synth_data.py --preview 12      # write a few labelled images to look at
+    python -m cubidoo.training.synth_data --train 6000 --val 600
+    python -m cubidoo.training.synth_data --preview 12      # write a few labelled images to look at
 
-train_detector.py calls this automatically; you only need it to look at the data.
+cubidoo.training.train calls this automatically; you only need it to look at the data.
 
 Put real photos without cubes (your room, desk, ...) in backgrounds/ to make the
 backgrounds more realistic; they are used for about half of the images.
@@ -22,13 +22,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from color_detector import COLOR_NAMES
-from face_detector import FACE_CROP, rectify_face
-from virtual_cube import FACE_UP, Cube
-from yolo_detector import canonical_indices
+from cubidoo.vision.color_detector import COLOR_NAMES
+from cubidoo.vision.face_detector import FACE_CROP, rectify_face
+from cubidoo.cube.model import FACE_UP, Cube
+from cubidoo.vision.yolo_detector import canonical_indices
 
-ROOT = Path(__file__).parent
-BACKGROUND_DIR = ROOT / "backgrounds"
+from cubidoo.paths import BACKGROUND_DIR, DATASETS_DIR
 
 BASE_BGR = {
     "white": (235, 235, 235),
@@ -400,7 +399,7 @@ def preview(n, out_dir):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--out", default=str(ROOT / "datasets" / "cube_pose"))
+    parser.add_argument("--out", default=str(DATASETS_DIR / "cube_pose_v2"))
     parser.add_argument("--train", type=int, default=6000)
     parser.add_argument("--val", type=int, default=600)
     parser.add_argument("--seed", type=int, default=0)

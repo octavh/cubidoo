@@ -1,6 +1,6 @@
 """Gives you a scramble and checks with the camera that you did it correctly.
 
-  python scramble_check.py
+  python -m cubidoo.apps.scramble_check    (or start it from main.py)
 
 1. Scramble your cube as shown, with white on top and green in front, then press space.
 2. Show all six faces to the camera, in any order and any way up. A face turns green in the
@@ -18,11 +18,13 @@ from collections import Counter, deque
 import cv2
 import numpy as np
 
-from display import DISPLAY_BGR, draw_detection
-from main import make_color_detector, make_detector, open_camera
-from scrambler import ScrambleSource
-from solver import EDGE_STICKERS, FACE_NORMALS, MOVE_NAMES, parity
-from virtual_cube import ROTATION_NAMES, Cube, parse_scramble
+from cubidoo.vision.display import DISPLAY_BGR, draw_detection, draw_slot_numbers
+from cubidoo.vision.face_detector import MAX_FACES
+from cubidoo.vision.face_tracker import FaceTracker
+from cubidoo.vision.camera import CAMERA_HELP, make_color_detector, make_detector, open_camera
+from cubidoo.cube.scrambler import ScrambleSource
+from cubidoo.cube.solver import EDGE_STICKERS, FACE_NORMALS, MOVE_NAMES, parity
+from cubidoo.cube.model import ROTATION_NAMES, Cube, parse_scramble
 
 VOTE_FRAMES = 7     # recent readings of a face that vote on each sticker's color...
 MIN_VOTES = 4       # ...and how many of them have to agree
@@ -133,6 +135,22 @@ class FaceCheck:
         self.seen = None  # the colors that were read, rotated to fit `expected`
 
 
+class FaceStream:
+    """Readings of one face seen frame after frame. The camera can show up to 3 faces at
+    once; each gets its own stream (one per tracker slot), so their votes don't mix."""
+
+    def __init__(self):
+        self.history = deque(maxlen=VOTE_FRAMES)
+        self.missing = 0
+        self.steady = (None, 0)  # (last voted reading, for how many frames it has stayed the same)
+        self.current = None      # (center color, how many stickers are right) of the face being shown
+
+    def forget(self):
+        self.history.clear()
+        self.steady = (None, 0)
+        self.current = None
+
+
 class ScrambleChecker:
     """Compares what the camera sees, frame by frame, with how the scramble should look."""
 
@@ -143,41 +161,45 @@ class ScrambleChecker:
     def restart(self):
         self.stickers = stickers_after(self.moves)
         self.faces = {c: FaceCheck(f) for c, f in faces_by_center(self.stickers).items()}
-        self.history = deque(maxlen=VOTE_FRAMES)
-        self.missing = 0
-        self.steady = (None, 0)  # (last voted reading, for how many frames it has stayed the same)
-        self.current = None      # (center color, how many stickers are right) of the face being shown
+        self.streams = {}
 
-    def _forget(self):
-        self.history.clear()
-        self.steady = (None, 0)
-        self.current = None
+    @property
+    def currents(self):
+        """(center color, stickers right) of every face being shown right now."""
+        return [s.current for _, s in sorted(self.streams.items()) if s.current]
 
-    def update(self, colors):
-        """colors: the 9 colors of the face in this frame, or None if there is no face."""
+    @property
+    def current(self):
+        currents = self.currents
+        return currents[0] if currents else None
+
+    def update(self, colors, stream=0):
+        """colors: the 9 colors of the face in this frame, or None if there is no face.
+        stream: which of the faces in view this is (the tracker slot)."""
+        s = self.streams.setdefault(stream, FaceStream())
         if colors is None:
-            self.missing += 1
-            if self.missing >= LOST_FRAMES:
-                self._forget()
+            s.missing += 1
+            if s.missing >= LOST_FRAMES:
+                s.forget()
             return
-        self.missing = 0
-        if self.history and self.history[-1][4] != colors[4]:
-            self._forget()  # another face
-        self.history.append(list(colors))
-        if len(self.history) < VOTE_FRAMES:
+        s.missing = 0
+        if s.history and s.history[-1][4] != colors[4]:
+            s.forget()  # another face
+        s.history.append(list(colors))
+        if len(s.history) < VOTE_FRAMES:
             return
-        votes = [Counter(reading[k] for reading in self.history).most_common(1)[0] for k in range(9)]
+        votes = [Counter(reading[k] for reading in s.history).most_common(1)[0] for k in range(9)]
         if min(count for _, count in votes) < MIN_VOTES:
-            self.steady = (None, 0)
+            s.steady = (None, 0)
             return
         voted = [color for color, _ in votes]
         face = self.faces[voted[4]]
         seen, hits = best_rotation(voted, face.expected)
-        self.current = (voted[4], hits)
-        self.steady = (seen, self.steady[1] + 1 if seen == self.steady[0] else 1)
+        s.current = (voted[4], hits)
+        s.steady = (seen, s.steady[1] + 1 if seen == s.steady[0] else 1)
         if hits == 9:
             face.status, face.seen = OK, seen
-        elif face.status != OK and self.steady[1] >= WRONG_FRAMES:
+        elif face.status != OK and s.steady[1] >= WRONG_FRAMES:
             face.status, face.seen = WRONG, seen
 
     def count(self, status):
@@ -282,8 +304,7 @@ def status_lines(checker, checking, explanation):
     lines = [(f"Checking: {checker.count(OK)} of 6 faces right", WHITE)]
     if left:
         lines.append((f"Show: {', '.join(left)}", GRAY))
-    if checker.current:
-        center, hits = checker.current
+    for center, hits in checker.currents:
         lines.append((f"{center} face: {hits} of 9 stickers fit", GREEN if hits == 9 else WHITE))
     if checker.count(WRONG):
         lines.append(("Red faces were maybe misread - show them again", RED))
@@ -318,6 +339,7 @@ def draw_screen(frame, scramble, checker, checking, explanation):
 def run(cap, detect, color_detector, scrambles):
     scramble = checker = explanation = None
     checking, mirror = False, True
+    tracker = FaceTracker()
     while True:
         ok, frame = cap.read()
         if not ok:
@@ -329,10 +351,13 @@ def run(cap, detect, color_detector, scrambles):
                 checker = ScrambleChecker(scramble)
 
         # Detect on the unmirrored picture: a mirrored face would never fit.
-        face, candidates = detect(frame, color_detector)
+        faces, candidates = detect(frame, color_detector)
+        tracks = tracker.update(faces)
         if checking and checker.result() != OK:
             before = checker.result(), [f.seen for f in checker.faces.values()]
-            checker.update(face.colors if face is not None else None)
+            seen_now = {t.slot: t.face.colors for t in tracks if not t.missed}
+            for slot in range(MAX_FACES):  # up to 3 faces at once, each in its own stream
+                checker.update(seen_now.get(slot), stream=slot)
             result = checker.result()
             if result != WRONG:
                 explanation = None
@@ -340,9 +365,10 @@ def run(cap, detect, color_detector, scrambles):
                 explanation = checker.explain()
 
         preview = frame.copy()
-        draw_detection(preview, face, candidates)
+        draw_detection(preview, tracks, candidates)
         if mirror:
             preview = cv2.flip(preview, 1)
+        draw_slot_numbers(preview, tracks, mirror)
         cv2.imshow(WINDOW, draw_screen(preview, scramble, checker, checking, explanation))
 
         key = cv2.waitKey(1)
@@ -371,8 +397,7 @@ def main():
     color_detector = make_color_detector(args.hsv_colors)
     cap = open_camera()
     if not cap.isOpened():
-        raise SystemExit("Could not open camera. Is another program using it? On macOS, grant camera access "
-                         "to your terminal/IDE in System Settings > Privacy & Security > Camera.")
+        raise SystemExit(CAMERA_HELP)
     try:
         run(cap, detect, color_detector, ScrambleSource())
     finally:

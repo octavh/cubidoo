@@ -1,8 +1,8 @@
 """Tests for solver.py. Every solution is checked on the virtual cube, which has its own
 independent implementation of the turns.
 
-  python test_solver.py              200 random scrambles
-  python test_solver.py --count 50 --time 0.5
+  python -m tests.test_solver              200 random scrambles
+  python -m tests.test_solver --count 50 --time 0.5
 """
 import argparse
 import random
@@ -12,8 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
-import solver
-from virtual_cube import Cube, parse_scramble
+from cubidoo.cube import solver
+from cubidoo.cube.model import Cube, parse_scramble
 
 SUPERFLIP = "U R2 F B R B2 R U2 L B2 R U' D' R2 F R' L B2 U2 F2"  # needs 20 moves, the most any cube needs
 

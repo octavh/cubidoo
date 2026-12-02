@@ -1,12 +1,12 @@
 """Tests for the parts of cube_timer.py that don't need a window.
 
-  python test_cube_timer.py
+  python -m tests.test_cube_timer
 """
 import tempfile
 from collections import Counter
 from pathlib import Path
 
-import cube_timer as t
+from cubidoo.apps import cube_timer as t
 
 
 def solve(centis, penalty=""):

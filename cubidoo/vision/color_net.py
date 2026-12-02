@@ -3,19 +3,18 @@
 It looks at the whole face (rectified to a straight-on square), not one sticker at a
 time, so it can judge each sticker relative to the other stickers and the black
 plastic. That makes it robust to shadows, dim light and color casts - e.g. a white
-sticker in shade vs. a yellow one. Train it with `python train_detector.py`.
+sticker in shade vs. a yellow one. Train it with `python -m cubidoo.training.train`.
 """
-from pathlib import Path
 
 import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from color_detector import COLOR_NAMES
-from face_detector import FACE_CROP, rectify_face
+from cubidoo.paths import COLOR_MODEL_PATH
+from cubidoo.vision.color_detector import COLOR_NAMES
+from cubidoo.vision.face_detector import FACE_CROP, rectify_face
 
-COLOR_MODEL_PATH = Path(__file__).parent / "models" / "color_net.pt"
 
 
 def conv_block(c_in, c_out):

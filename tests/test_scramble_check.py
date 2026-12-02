@@ -1,17 +1,17 @@
-"""Tests for scramble_check.py that don't need a camera.
+"""Tests for cubidoo/apps/scramble_check.py that don't need a camera.
 
-  python test_scramble_check.py
+  python -m tests.test_scramble_check
 """
 import itertools
 import random
 
 import numpy as np
 
-import scramble_check as sc
-import solver
-from scrambler import random_state
-from solver import MOVE_NAMES
-from virtual_cube import ROTATION_NAMES, Cube, parse_scramble
+from cubidoo.apps import scramble_check as sc
+from cubidoo.cube import solver
+from cubidoo.cube.scrambler import random_state
+from cubidoo.cube.solver import MOVE_NAMES
+from cubidoo.cube.model import ROTATION_NAMES, Cube, parse_scramble
 
 RNG = random.Random(1)
 
@@ -232,6 +232,25 @@ def test_explanations():
     assert check_wrong(moves, ["y"] + moves) == "you held it with white on top and red in front"
 
 
+def test_several_faces_at_once():
+    """Faces shown together (e.g. a corner: 3 faces) are each checked in their own stream."""
+    for _ in range(30):
+        moves = random_moves()
+        checker = sc.ScrambleChecker(" ".join(moves))
+        faces = list(faces_after(moves).values())
+        RNG.shuffle(faces)
+        for group in (faces[:3], faces[3:]):
+            held = [turned(colors) for colors in group]  # each face held some way up
+            for _ in range(sc.VOTE_FRAMES):
+                for stream, colors in enumerate(held):
+                    checker.update(colors, stream=stream)
+            assert len(checker.currents) == 3
+            for _ in range(sc.LOST_FRAMES):  # the cube is turned to show the other corner
+                for stream in range(3):
+                    checker.update(None, stream=stream)
+        assert checker.result() == sc.OK
+
+
 def test_screens():
     frame = np.zeros((480, 640, 3), np.uint8)
     moves = random_moves(21)
@@ -244,7 +263,7 @@ def test_screens():
 def main():
     for test in (test_stickers_match_virtual_cube, test_correct_scramble, test_camera_mistakes,
                  test_flicker_is_not_a_reading, test_every_single_mistake_is_noticed, test_misread_faces,
-                 test_forced_face, test_explanations, test_screens):
+                 test_forced_face, test_explanations, test_several_faces_at_once, test_screens):
         test()
         print("ok:", test.__name__, flush=True)
 

@@ -1,18 +1,18 @@
 """Cube face detection with a trained YOLO pose model.
 
 The model finds every cube face in the image and, for each one, the 9 sticker
-centers as keypoints. Train it with `python train_detector.py`.
+centers as keypoints. Train it with `python -m cubidoo.training.train`.
 """
-from pathlib import Path
 
 import cv2
 import numpy as np
 
-from face_detector import Face, MIN_VALID_PATCHES, sample_patch
+from cubidoo.paths import FACE_MODEL_PATH
+from cubidoo.vision.face_detector import MAX_FACES, grid_spacing, is_readable, read_face
 
-MODEL_PATH = Path(__file__).parent / "models" / "cube_pose.pt"
+MODEL_PATH = FACE_MODEL_PATH
 MIN_CONFIDENCE = 0.5   # face detections below this are ignored
-IMG_SIZE = 480          # must match --imgsz used in train_detector.py
+IMG_SIZE = 480          # must match --imgsz used in cubidoo/training/train.py
 
 
 def canonical_indices(points):
@@ -46,29 +46,26 @@ class YoloFaceDetector:
         self.model = YOLO(str(model_path))
 
     def detect(self, frame, color_detector):
-        """Returns (Face or None, candidates) like face_detector.detect_face.
+        """Returns (list of Faces, biggest first, candidates) like face_detector.detect_faces.
         Candidates are all detected faces, as (center, side, angle, contour) tuples."""
         result = self.model.predict(frame, imgsz=IMG_SIZE, conf=MIN_CONFIDENCE, verbose=False)[0]
         if result.keypoints is None or len(result.boxes) == 0:
-            return None, []
+            return [], []
 
         boxes = result.boxes.xyxy.cpu().numpy()
         keypoints = result.keypoints.xy.cpu().numpy()
         candidates = [(None, None, None, box_contour(b)) for b in boxes]
 
-        # The face being shown to the camera is the biggest one.
-        areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
-        points = canonical_order(keypoints[int(np.argmax(areas))])
-        grid = points.reshape(3, 3, 2)
-        spacing = float(np.mean(np.concatenate([
-            np.linalg.norm(np.diff(grid, axis=0), axis=2).ravel(),
-            np.linalg.norm(np.diff(grid, axis=1), axis=2).ravel(),
-        ])))
-
         hsv = cv2.cvtColor(cv2.GaussianBlur(frame, (5, 5), 0), cv2.COLOR_BGR2HSV)
-        patches = [sample_patch(hsv, p, spacing) for p in points]
-        # The HSV sticker check rejects shaded stickers, so only use it without the color network.
-        if color_detector.net is None and sum(color_detector.is_sticker(p) for p in patches) < MIN_VALID_PATCHES:
-            return None, candidates
-        colors = color_detector.classify_face(frame, points, patches)
-        return Face(points, colors, patches, spacing), candidates
+        faces = []
+        for k in keypoints:
+            points = canonical_order(k)
+            spacing = grid_spacing(points)
+            if not is_readable(points, spacing, frame.shape):
+                continue  # cut off by the image edge or seen too edge-on: colors unreliable
+            # The HSV sticker check rejects shaded stickers, so only use it without the color network.
+            face = read_face(frame, hsv, points, spacing, color_detector, check_stickers=color_detector.net is None)
+            if face is not None:
+                faces.append(face)
+        faces.sort(key=lambda f: -f.spacing)
+        return faces[:MAX_FACES], candidates

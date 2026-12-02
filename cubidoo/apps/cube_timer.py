@@ -1,6 +1,6 @@
 """Speedcubing timer with WCA scrambles and a flat drawing of the scrambled cube.
 
-  python cube_timer.py
+  python -m cubidoo.apps.cube_timer    (or start it from main.py)
 
 Scramble your cube (white on top, green in front) and check it against the drawing. Then:
   hold space      the time turns red, then green when you can let go
@@ -16,15 +16,15 @@ import os
 import time
 import tkinter as tk
 from datetime import datetime
-from pathlib import Path
 from tkinter import messagebox
 
-from display import DISPLAY_BGR
-from scrambler import ScrambleSource
-from solver import FACE_NORMALS
-from virtual_cube import Cube, parse_scramble
+from cubidoo.paths import TIMER_SOLVES_PATH
+from cubidoo.vision.display import DISPLAY_BGR
+from cubidoo.cube.scrambler import ScrambleSource
+from cubidoo.cube.solver import FACE_NORMALS
+from cubidoo.cube.model import Cube, parse_scramble
 
-SOLVES_PATH = Path(__file__).parent / "timer_solves.json"
+SOLVES_PATH = TIMER_SOLVES_PATH
 HOLD_TIME = 0.3         # seconds space must be held before the timer can start
 RELEASE_DELAY_MS = 15   # on some systems a held key sends release + press pairs; see on_release
 TICK_MS = 15

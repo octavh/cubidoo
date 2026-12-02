@@ -1,7 +1,7 @@
 """WCA-style 3x3 scrambles, made the same way as the official program (TNoodle).
 
-  python scrambler.py        one scramble
-  python scrambler.py 5      five scrambles
+  python -m cubidoo.cube.scrambler        one scramble
+  python -m cubidoo.cube.scrambler 5      five scrambles
 
 A scramble is not a list of random turns. As WCA Regulation 4b3 requires, a random state is
 picked first, with every state of the cube equally likely (except those that need fewer
@@ -12,7 +12,7 @@ import argparse
 import multiprocessing
 import random
 
-import solver
+from cubidoo.cube import solver
 
 MAX_LENGTH = 21     # same limits as TNoodle: at most 21 moves...
 SEARCH_TIME = 0.2   # ...and this many seconds looking for a shorter scramble

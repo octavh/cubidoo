@@ -3,9 +3,9 @@
   1. color network  -> models/color_net.pt   (reads sticker colors, robust to shadows; ~10-20 min)
   2. face detector  -> models/cube_pose.pt   (finds faces + sticker centers; ~30-60 min on a GPU)
 
-    python train_detector.py                    # generate data (if missing) and train both
-    python train_detector.py --skip-detector    # only the color network
-    python train_detector.py --skip-colors      # only the face detector
+    python -m cubidoo.training.train                    # generate data (if missing) and train both
+    python -m cubidoo.training.train --skip-detector    # only the color network
+    python -m cubidoo.training.train --skip-colors      # only the face detector
 
 Training data is generated into datasets/ the first time; delete that folder to
 regenerate it (e.g. after adding photos to backgrounds/). main.py picks up the
@@ -22,13 +22,13 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from color_detector import COLOR_NAMES
-from color_net import COLOR_MODEL_PATH, ColorNet, to_tensor
-from face_detector import FACE_CROP
-from synth_data import generate, generate_color_dataset
-from yolo_detector import MODEL_PATH
+from cubidoo.vision.color_detector import COLOR_NAMES
+from cubidoo.vision.color_net import COLOR_MODEL_PATH, ColorNet, to_tensor
+from cubidoo.vision.face_detector import FACE_CROP
+from cubidoo.training.synth_data import generate, generate_color_dataset
+from cubidoo.paths import DATASETS_DIR, MODELS_DIR, RUNS_DIR
+from cubidoo.vision.yolo_detector import MODEL_PATH
 
-ROOT = Path(__file__).parent
 
 
 def pick_device():
@@ -164,12 +164,12 @@ def train_face_detector(args, device):
         degrees=0,       # rotation is already in the synthetic data
         fliplr=0.5,      # uses flip_idx from data.yaml to swap keypoint columns
         hsv_h=0.02,
-        project=str(ROOT / "runs"),
+        project=str(RUNS_DIR),
         name="cube_pose",
         exist_ok=True,
     )
 
-    best = ROOT / "runs" / "cube_pose" / "weights" / "best.pt"
+    best = RUNS_DIR / "cube_pose" / "weights" / "best.pt"
     MODEL_PATH.parent.mkdir(exist_ok=True)
     shutil.copy(best, MODEL_PATH)
     print(f"saved face detector to {MODEL_PATH}")
@@ -182,19 +182,19 @@ def main():
     parser.add_argument("--device", default=None, help="cpu, mps or a CUDA index (default: auto)")
     parser.add_argument("--workers", type=int, default=4)
     # color network
-    parser.add_argument("--color-data", default=str(ROOT / "datasets" / "cube_colors"))
+    parser.add_argument("--color-data", default=str(DATASETS_DIR / "cube_colors"))
     parser.add_argument("--color-train", type=int, default=40000, help="training faces")
     parser.add_argument("--color-val", type=int, default=4000)
     parser.add_argument("--color-epochs", type=int, default=25)
     parser.add_argument("--color-batch", type=int, default=256)
     # face detector
-    parser.add_argument("--data", default=str(ROOT / "datasets" / "cube_pose_v2"))
+    parser.add_argument("--data", default=str(DATASETS_DIR / "cube_pose_v2"))
     parser.add_argument("--train-images", type=int, default=6000)
     parser.add_argument("--val-images", type=int, default=600)
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--imgsz", type=int, default=480)
     parser.add_argument("--batch", type=int, default=16)
-    parser.add_argument("--model", default=str(ROOT / "models" / "yolo11n-pose.pt"),
+    parser.add_argument("--model", default=str(MODELS_DIR / "yolo11n-pose.pt"),
                         help="pretrained starting point (downloaded automatically if missing)")
     args = parser.parse_args()
 

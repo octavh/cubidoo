@@ -1,16 +1,16 @@
 """Tests for scrambler.py.
 
-  python test_scrambler.py               100 scrambles
-  python test_scrambler.py --count 500
+  python -m tests.test_scrambler               100 scrambles
+  python -m tests.test_scrambler --count 500
 """
 import argparse
 import random
 import re
 import time
 
-import scrambler
-import solver
-from virtual_cube import Cube, parse_scramble
+from cubidoo.cube import scrambler
+from cubidoo.cube import solver
+from cubidoo.cube.model import Cube, parse_scramble
 
 STATES = 40000
 
