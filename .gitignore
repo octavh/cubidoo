@@ -10,3 +10,4 @@ solver_tables.npz
 solver_tables.*.part
 timer_solves*.json
 timer_solves.json.part
+camera_settings.json

@@ -54,10 +54,9 @@ class ColorClassifier:
 
     @torch.no_grad()
     def predict(self, frame, points):
-        """Returns (9 color names, 9 confidences) or (None, None)."""
+        """How likely each color is for the 9 stickers: (9, len(COLOR_NAMES)) array, row-major,
+        colors in COLOR_NAMES order. None if the face can't be cut out of the frame."""
         crop = rectify_face(frame, points, self.size)
         if crop is None:
-            return None, None
-        probs = self.model(to_tensor(crop[None])).softmax(-1)[0]
-        conf, idx = probs.max(-1)
-        return [COLOR_NAMES[i] for i in idx.tolist()], conf.numpy()
+            return None
+        return self.model(to_tensor(crop[None])).softmax(-1)[0].numpy()

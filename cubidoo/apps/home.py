@@ -17,6 +17,7 @@ from cubidoo.apps.cube_timer import BG, CELL, DIM, GAP, GREEN, HEX, PANEL, RED, 
 from cubidoo.cube.model import parse_scramble
 from cubidoo.cube.scrambler import ScrambleSource
 from cubidoo.paths import COLOR_MODEL_PATH, FACE_MODEL_PATH, ROOT, SOLVER_TABLES_PATH
+from cubidoo.vision.camera import MAX_BRIGHTNESS, MIN_BRIGHTNESS, load_brightness, save_brightness
 
 ACCENT, ACCENT_HOVER = "#4f7cff", "#6f94ff"
 BUTTON, BUTTON_HOVER, DISABLED = "#3a4252", "#4a5469", "#30353f"
@@ -31,6 +32,8 @@ TOOLS = [
      "them as 3x3 color grids.", "cubidoo.apps.face_scanner", True),
     ("checker", "Scramble checker", "Get a WCA scramble, scramble your real cube, then show it to the "
      "camera to check you did it right.", "cubidoo.apps.scramble_check", True),
+    ("copier", "Cube copier", "Show a scrambled cube: it's read and solved, then it follows you "
+     "solving it move by move.", "cubidoo.apps.cube_copy", True),
     ("virtual", "Virtual cube", "A 3D cube you turn with the keyboard and spin with the mouse. Can "
      "start from the scramble on the right.", "cubidoo.apps.virtual_cube", False),
     ("timer", "Cube timer", "Speedcubing timer with WCA scrambles, averages (ao5, ao12) and your "
@@ -130,8 +133,8 @@ class Home:
         root = self.root
         root.title("Cubidoo")
         root.configure(bg=BG)
-        root.geometry("1120x720")
-        root.minsize(980, 660)
+        root.geometry("1120x800")
+        root.minsize(980, 740)
 
         header = tk.Frame(root, bg=BG)
         header.pack(fill="x", padx=24, pady=(20, 8))
@@ -154,23 +157,24 @@ class Home:
             card.grid(row=i // 2, column=i % 2, sticky="nsew", padx=6, pady=6)
         for i in range(2):
             tools.columnconfigure(i, weight=1, uniform="card")
+        for i in range((len(TOOLS) + 1) // 2):
             tools.rowconfigure(i, weight=1, uniform="card")
 
         self._build_solver(body).grid(row=0, column=1, sticky="nsew")
 
     def _card(self, parent, key, title, description, module, camera):
-        card = tk.Frame(parent, bg=PANEL, padx=18, pady=16)
+        card = tk.Frame(parent, bg=PANEL, padx=18, pady=12)
         top = tk.Frame(card, bg=PANEL)
         top.pack(fill="x")
-        tk.Label(top, text=title, bg=PANEL, fg=TEXT, font=(UI, 17, "bold")).pack(side="left")
+        tk.Label(top, text=title, bg=PANEL, fg=TEXT, font=(UI, 16, "bold")).pack(side="left")
         if camera:
             tk.Label(top, text="CAMERA", bg="#3b4a6b", fg=TEXT, font=(UI, 9, "bold"), padx=6, pady=1).pack(
                 side="left", padx=10)
-        text = tk.Label(card, text=description, bg=PANEL, fg=DIM, font=(UI, 12), justify="left", anchor="nw")
-        text.pack(fill="both", expand=True, pady=(8, 10))
-        text.bind("<Configure>", lambda e: text.config(wraplength=e.width - 4))
         bottom = tk.Frame(card, bg=PANEL)
-        bottom.pack(fill="x", side="bottom")
+        bottom.pack(fill="x", side="bottom")  # before the text, so a long text can't push the button away
+        text = tk.Label(card, text=description, bg=PANEL, fg=DIM, font=(UI, 11), justify="left", anchor="nw")
+        text.pack(fill="both", expand=True, pady=(4, 6))
+        text.bind("<Configure>", lambda e: text.config(wraplength=e.width - 4))
         button = FlatButton(bottom, "Open", lambda: self.toggle_tool(key), primary=True)
         button.pack(side="left")
         status = tk.Label(bottom, text="", bg=PANEL, fg=GREEN, font=(UI, 11))
@@ -227,6 +231,14 @@ class Home:
         self.classic.pack(anchor="w", pady=(4, 0))
         self.hsv = Toggle(left, "HSV color rules instead of the color network", PANEL)
         self.hsv.pack(anchor="w")
+        row = tk.Frame(left, bg=PANEL)
+        row.pack(anchor="w", pady=(6, 0))
+        tk.Label(row, text="Camera brightness", bg=PANEL, fg=TEXT, font=(UI, 11)).pack(side="left")
+        FlatButton(row, "−", lambda: self.change_brightness(-1)).pack(side="left", padx=(10, 4))
+        self.brightness = tk.Label(row, text="", bg=PANEL, fg=TEXT, font=(UI, 11), width=14)
+        self.brightness.pack(side="left")
+        FlatButton(row, "+", lambda: self.change_brightness(1)).pack(side="left", padx=4)
+        self.show_brightness()
 
         right = tk.Frame(bar, bg=PANEL)
         right.pack(side="right", anchor="n")
@@ -234,6 +246,17 @@ class Home:
         for line, ok in self.model_status():
             tk.Label(right, text=("✓  " if ok else "✗  ") + line, bg=PANEL, fg=GREEN if ok else RED,
                      font=(UI, 11)).pack(anchor="w")
+
+    def change_brightness(self, step):
+        """Saved for the camera tools (they read it when they start; - and + change it there too)."""
+        level = max(MIN_BRIGHTNESS, min(MAX_BRIGHTNESS, load_brightness() + step))
+        save_brightness(level)
+        self.show_brightness()
+
+    def show_brightness(self):
+        level = load_brightness()
+        text = "normal" if level == 0 else f"{level:+d} ({'darker' if level < 0 else 'brighter'})"
+        self.brightness.config(text=text)
 
     @staticmethod
     def model_status():
@@ -278,8 +301,11 @@ class Home:
         self.refresh_tools()
 
     def refresh_tools(self):
-        for key in [k for k, p in self.procs.items() if p.poll() is not None]:
+        ended = [k for k, p in self.procs.items() if p.poll() is not None]
+        for key in ended:
             del self.procs[key]  # its window was closed
+        if ended:
+            self.show_brightness()  # it may have been changed in the camera tool
         for key, (status, button) in self.cards.items():
             running = key in self.procs
             status.config(text="Running in its own window" if running else "")

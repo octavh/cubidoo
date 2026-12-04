@@ -66,6 +66,7 @@ BACKGROUND = np.full((SIZE, SIZE, 3), BG_BGR, np.uint8)
 
 def render(cube, view, turning=None):
     """turning: (axis, layer, angle) of a layer (or the whole cube) mid-animation, or None.
+    Stickers are color names, or BGR tuples for colors of your own.
 
     All geometry is computed with a few vectorized numpy calls; only the polygon
     filling loops in Python."""
@@ -119,8 +120,10 @@ def render(cube, view, turning=None):
 
     for f in np.flatnonzero(visible):
         cv2.fillPoly(img, [body[f]], BODY_BGR, cv2.LINE_AA, shift=4)
-        if colors[f]:
-            color = tuple(int(x) for x in SHADED[colors[f]] * shade[f])
+        if colors[f] is not None:
+            # A color name, or a BGR color (the cube copier fades stickers in from gray).
+            base = SHADED[colors[f]] if isinstance(colors[f], str) else np.asarray(colors[f], float)
+            color = tuple(int(x) for x in base * shade[f])
             cv2.fillPoly(img, [sticker[f]], color, cv2.LINE_AA, shift=4)
     return img
 

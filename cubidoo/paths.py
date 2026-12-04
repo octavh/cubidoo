@@ -12,3 +12,4 @@ FACE_MODEL_PATH = MODELS_DIR / "cube_pose.pt"
 COLOR_MODEL_PATH = MODELS_DIR / "color_net.pt"
 SOLVER_TABLES_PATH = ROOT / "solver_tables.npz"  # made on the first solve; safe to delete
 TIMER_SOLVES_PATH = ROOT / "timer_solves.json"   # your times from the cube timer
+CAMERA_SETTINGS_PATH = ROOT / "camera_settings.json"  # the camera brightness you chose last

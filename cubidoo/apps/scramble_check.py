@@ -9,7 +9,7 @@
 
   space  done scrambling, start checking        n  new scramble
   r      check again from the beginning         m  mirror the camera picture
-  q/Esc  quit
+  - / +  camera darker / brighter               q/Esc  quit
 """
 import argparse
 import itertools
@@ -18,6 +18,7 @@ from collections import Counter, deque
 import cv2
 import numpy as np
 
+from cubidoo.vision.cube_reader import read_cube
 from cubidoo.vision.display import DISPLAY_BGR, draw_detection, draw_slot_numbers
 from cubidoo.vision.face_detector import MAX_FACES
 from cubidoo.vision.face_tracker import FaceTracker
@@ -25,6 +26,7 @@ from cubidoo.vision.camera import CAMERA_HELP, make_color_detector, make_detecto
 from cubidoo.cube.scrambler import ScrambleSource
 from cubidoo.cube.solver import EDGE_STICKERS, FACE_NORMALS, MOVE_NAMES, parity
 from cubidoo.cube.model import ROTATION_NAMES, Cube, parse_scramble
+from cubidoo.cube.stickers import PERMS, SOLVED, faces_array, stickers_after
 
 VOTE_FRAMES = 7     # recent readings of a face that vote on each sticker's color...
 MIN_VOTES = 4       # ...and how many of them have to agree
@@ -40,46 +42,9 @@ WINDOW = "Scramble check"
 
 # ---------------------------------------------------------------- cube as 54 stickers
 
-def _faces_array(cube):
-    return np.array([cube.face(n) for n in FACE_NORMALS.values()]).ravel()  # faces U R F D L B
-
-
-def _permutations():
-    """For every move and rotation: where each of the 54 stickers comes from. Much faster than
-    turning a virtual cube, so that many possible mistakes can be tried."""
-    perms = {}
-    for name in MOVE_NAMES + [r + s for r in "xyz" for s in ("", "2", "'")]:
-        cube, number = Cube(), 0
-        for normal in FACE_NORMALS.values():  # number the stickers in the order of _faces_array
-            for spot in _face_spots(cube, normal):
-                spot[normal] = number
-                number += 1
-        for move in parse_scramble(name):
-            cube.apply(move)
-        perms[name] = _faces_array(cube)
-    return perms
-
-
-def _face_spots(cube, normal):
-    """The sticker dicts of one face's cubies, in the order of Cube.face()."""
-    found = [c.stickers for c in cube.cubies if tuple(normal) in c.stickers]
-    for i, stickers in enumerate(found):
-        stickers[normal] = i
-    order = cube.face(normal)
-    return [found[i] for i in order]
-
-
-SOLVED = _faces_array(Cube())
-PERMS = _permutations()
+# The cube as 54 stickers lives in cubidoo/cube/stickers.py (shared with the cube copier).
+_faces_array = faces_array
 FACE_LETTER = {f[4]: letter for letter, f in zip(FACE_NORMALS, SOLVED.reshape(6, 9).tolist())}
-
-
-def stickers_after(moves):
-    """All 54 sticker colors after these moves on a solved cube."""
-    stickers = SOLVED
-    for move in moves:
-        stickers = stickers[PERMS[move]]
-    return stickers
 
 
 def faces_by_center(stickers):
@@ -311,7 +276,7 @@ def status_lines(checker, checking, explanation):
     return lines
 
 
-def draw_screen(frame, scramble, checker, checking, explanation):
+def draw_screen(frame, scramble, checker, checking, explanation, camera_label=""):
     img = np.full((HEIGHT, WIDTH, 3), BG, np.uint8)
     scale = 0.95
     text = scramble or ""
@@ -330,7 +295,8 @@ def draw_screen(frame, scramble, checker, checking, explanation):
         draw_net(img, checker)
     for i, (line, color) in enumerate(status_lines(checker, checking, explanation)):
         put_text(img, line, (760, 490 + 30 * i), color, 0.8 if i == 0 else 0.55, 2 if i == 0 else 1)
-    put_text(img, "space: check   n: new scramble   r: check again   m: mirror   q: quit", (16, HEIGHT - 14), GRAY, 0.5)
+    put_text(img, f"space: check   n: new scramble   r: check again   m: mirror   -/+: darker/brighter   q: quit"
+                  f"   {camera_label}", (16, HEIGHT - 14), GRAY, 0.5)
     return img
 
 
@@ -352,6 +318,7 @@ def run(cap, detect, color_detector, scrambles):
 
         # Detect on the unmirrored picture: a mirrored face would never fit.
         faces, candidates = detect(frame, color_detector)
+        read_cube(faces)  # faces seen together are read as one cube: unclear stickers fit their pieces
         tracks = tracker.update(faces)
         if checking and checker.result() != OK:
             before = checker.result(), [f.seen for f in checker.faces.values()]
@@ -369,7 +336,7 @@ def run(cap, detect, color_detector, scrambles):
         if mirror:
             preview = cv2.flip(preview, 1)
         draw_slot_numbers(preview, tracks, mirror)
-        cv2.imshow(WINDOW, draw_screen(preview, scramble, checker, checking, explanation))
+        cv2.imshow(WINDOW, draw_screen(preview, scramble, checker, checking, explanation, cap.label()))
 
         key = cv2.waitKey(1)
         if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
@@ -379,6 +346,8 @@ def run(cap, detect, color_detector, scrambles):
             break
         if key == "m":
             mirror = not mirror
+        elif cap.key(key):
+            pass  # camera brightness
         elif key == "n":
             scramble = checker = explanation = None
             checking = False
@@ -391,11 +360,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--classic", action="store_true", help="use the contour-based detector instead of YOLO")
     parser.add_argument("--hsv-colors", action="store_true", help="use the HSV rules instead of the color network")
+    parser.add_argument("--brightness", type=int, default=None,
+                        help="camera brightness steps, below 0 darker (default: the one you chose last)")
     args = parser.parse_args()
     print(__doc__)
     detect = make_detector(args.classic)
     color_detector = make_color_detector(args.hsv_colors)
-    cap = open_camera()
+    cap = open_camera(args.brightness)
     if not cap.isOpened():
         raise SystemExit(CAMERA_HELP)
     try:

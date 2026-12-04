@@ -1,7 +1,9 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
+
+from cubidoo.vision.color_detector import COLOR_NAMES
 
 MIN_STICKER_AREA = 0.0004  # sticker area bounds, as fraction of frame area
 MAX_STICKER_AREA = 0.04
@@ -19,12 +21,16 @@ EDGE_MARGIN = 0.2          # sticker centers must be this many spacings inside t
 GRID_OFFSETS = [(i, j) for j in (-1, 0, 1) for i in (-1, 0, 1)]  # row-major
 
 
-@dataclass
+@dataclass(eq=False)
 class Face:
     points: np.ndarray   # 9 sticker centers, row-major, in image coordinates
     colors: list         # 9 color names, row-major
     patches: list        # 9 HSV patches used for classification
     spacing: float       # distance between neighboring sticker centers
+    probs: np.ndarray = None  # (9, len(COLOR_NAMES)): how likely each color is per sticker
+    # Filled in by cube_reader.read_cube when faces are read together as one cube:
+    joined: list = field(default_factory=list)  # (side, other Face) for every side shared with another face
+    fixed: list = field(default_factory=list)   # stickers whose color was changed to fit their piece
 
 
 def find_square_candidates(frame):
@@ -161,7 +167,8 @@ def read_face(frame, hsv, points, spacing, color_detector, check_stickers=True):
     patches = [sample_patch(hsv, p, spacing) for p in points]
     if check_stickers and sum(color_detector.is_sticker(p) for p in patches) < MIN_VALID_PATCHES:
         return None
-    return Face(points, color_detector.classify_face(frame, points, patches), patches, spacing)
+    probs = color_detector.face_probs(frame, points, patches)
+    return Face(points, [COLOR_NAMES[i] for i in probs.argmax(axis=1)], patches, spacing, probs)
 
 
 def detect_faces(frame, color_detector):

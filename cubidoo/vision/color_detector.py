@@ -4,6 +4,9 @@ MIN_VALUE = 60             # darker than this -> not a sticker
 STICKER_MIN_SAT = 70       # colored stickers must be at least this saturated
 WHITE_MAX_SAT = 60         # white: low saturation...
 WHITE_MIN_VALUE = 120      # ...and bright
+HUE_SPREAD = 6             # color probabilities: how far a sticker's hue may stray from its color's...
+WHITE_SPREAD = 12          # ...and its saturation from the white limit, before that color gets unlikely
+HSV_UNSURE = 0.05          # the HSV rules are never fully sure: this much probability is spread over all colors
 
 # Default reference hues (OpenCV scale 0-179). Recalibrate at runtime.
 DEFAULT_HUES = {
@@ -35,13 +38,29 @@ class ColorDetector:
         self.net = net
         self.reset()
 
-    def classify_face(self, frame, points, patches):
-        """9 color names for a face, row-major."""
+    def face_probs(self, frame, points, patches):
+        """How likely each color is for the 9 stickers of a face: (9, len(COLOR_NAMES)) array,
+        row-major, colors in COLOR_NAMES order. The most likely color is the reading; the
+        others matter when the face is read together with the faces next to it (cube_reader)."""
         if self.net is not None:
-            colors, _ = self.net.predict(frame, points)
-            if colors is not None:
-                return colors
-        return [self.classify(p) for p in patches]
+            probs = self.net.predict(frame, points)
+            if probs is not None:
+                return probs
+        return np.array([self.color_probs(p) for p in patches])
+
+    def color_probs(self, hsv_patch):
+        """Soft version of classify(): how likely each color is, in COLOR_NAMES order.
+        A hue halfway between red and orange gets about half of each."""
+        n = len(COLOR_NAMES)
+        if hsv_patch.size == 0:
+            return np.full(n, 1 / n)
+        hue, sat, _ = self.patch_features(hsv_patch)
+        white = 1 / (1 + np.exp((sat - self.white_max_sat) / WHITE_SPREAD))
+        closeness = np.array([np.exp(-0.5 * (hue_distance(hue, self.hues[name]) / HUE_SPREAD) ** 2)
+                              for name in COLOR_NAMES[1:]])
+        colored = closeness / closeness.sum() if closeness.sum() > 0 else np.full(n - 1, 1 / (n - 1))
+        probs = np.concatenate([[white], (1 - white) * colored])
+        return (1 - HSV_UNSURE) * probs + HSV_UNSURE / n
 
     def reset(self):
         self.hues = dict(DEFAULT_HUES)
