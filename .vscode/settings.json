@@ -1,0 +1,13 @@
+{
+    // Lets "Run Python File" start any file directly, e.g. cubidoo/apps/virtual_cube.py:
+    // Python then finds the cubidoo package from every folder.
+    "terminal.integrated.env.windows": {
+        "PYTHONPATH": "${workspaceFolder}"
+    },
+    "terminal.integrated.env.osx": {
+        "PYTHONPATH": "${workspaceFolder}"
+    },
+    "terminal.integrated.env.linux": {
+        "PYTHONPATH": "${workspaceFolder}"
+    }
+}
